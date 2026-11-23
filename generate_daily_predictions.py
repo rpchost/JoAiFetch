@@ -85,9 +85,30 @@ def stale_windows(cur, symbols, timeframes):
                 stale.append((symbol, tf, round(age, 1)))
     return stale
 
+
+def next_candle_date(cur, symbol: str, timeframe: str):
+    """Date of the candle a forecast generated now refers to.
+
+    Derived from the data (newest stored candle + one interval), never from the
+    wall clock, so a late or retried run cannot relabel the forecast onto a
+    different candle. Returns None when the feed has no candle for this pair.
+    """
+    cur.execute(
+        "SELECT MAX(timestamp) FROM crypto_candles WHERE symbol = %s AND timeframe = %s",
+        (symbol, TF_SLUG[timeframe]),
+    )
+    row = cur.fetchone()
+    last = row[0] if row else None
+    if last is None:
+        return None
+    if last.tzinfo is not None:
+        last = last.astimezone(timezone.utc).replace(tzinfo=None)
+    return (last + timedelta(hours=TF_INTERVAL_HOURS[timeframe])).date()
+
+
 # =========================================
 
-def get_prediction(symbol: str, timeframe: str) -> dict | None:
+def get_prediction(symbol: str, timeframe: str, for_date) -> dict | None:
     """Fetch prediction from JoAI for a specific symbol + timeframe"""
     try:
         query = f"predict {symbol} next {timeframe}"
@@ -135,7 +156,7 @@ def get_prediction(symbol: str, timeframe: str) -> dict | None:
             "predicted_high": h,
             "predicted_low": l,
             "predicted_close": c,
-            "for_date": (datetime.utcnow() + timedelta(days=1)).date(),
+            "for_date": for_date,
             "custom_indicator_id": None  # Global job → no custom ID
         }
 
@@ -186,7 +207,6 @@ def main():
         mode_name = "HOURLY"
     
     total_tasks = len(COINS) * len(timeframes)
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
 
     print("=" * 80)
     print(f"JOAI {mode_name} PREDICTIONS GENERATOR")
@@ -195,7 +215,7 @@ def main():
         print(f"Generating ONLY 1-hour predictions")
     else:
         print(f"Generating 1-day, 4-hour, and 1-hour predictions")
-    print(f"Target date: {tomorrow}")
+    print("Target date: per forecast — the candle it models (newest candle + 1 interval)")
     print(f"Coins: {len(COINS)} | Timeframes: {', '.join(timeframes)} | Total tasks: {total_tasks}")
     print(f"Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 80)
@@ -227,7 +247,13 @@ def main():
                 task_count += 1
                 print(f"[{task_count:02d}/{total_tasks}] {symbol:<8} {tf:<12}", end="", flush=True)
 
-                pred = get_prediction(symbol, tf)
+                target = next_candle_date(cur, symbol, tf)
+                if target is None:
+                    print(" — skipped (no candles for this pair)")
+                    skip_count += 1
+                    continue
+
+                pred = get_prediction(symbol, tf, target)
                 if not pred:
                     print(" — skipped")
                     skip_count += 1

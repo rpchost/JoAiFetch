@@ -435,10 +435,10 @@ class SignalGenerator:
     ) -> Dict[str, Dict[str, PredictionData]]:
         """Fetch global predictions grouped by symbol and timeframe"""
         query = """
-            SELECT 
+            SELECT DISTINCT ON (symbol, timeframe)
                 id, symbol, timeframe,
                 predicted_open, predicted_high, predicted_low, predicted_close,
-                for_date
+                for_date, predicted_at
             FROM daily_predictions
             WHERE resolved_at IS NULL
               AND timeframe IN ('1 hour', '4 hours', '1 day')
@@ -453,13 +453,11 @@ class SignalGenerator:
             param_num = len(params) + 1
             query += f" AND for_date = ${param_num}"
             params.append(for_date)
-        else:
-            tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).date()
-            param_num = len(params) + 1
-            query += f" AND for_date = ${param_num}"
-            params.append(tomorrow)
+        # No explicit date: DISTINCT ON + predicted_at (below) returns the freshest
+        # stored forecast per symbol/timeframe. for_date now names the modelled
+        # candle, so tomorrow's date no longer identifies the newest row.
         
-        query += " ORDER BY symbol, timeframe"
+        query += " ORDER BY symbol, timeframe, predicted_at DESC"
         
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(query, *params)
@@ -474,10 +472,10 @@ class SignalGenerator:
     ) -> Dict[str, Dict[str, PredictionData]]:
         """Fetch personal predictions grouped by symbol and timeframe"""
         query = """
-            SELECT 
+            SELECT DISTINCT ON (symbol, timeframe)
                 id, user_id, symbol, timeframe,
                 predicted_open, predicted_high, predicted_low, predicted_close,
-                for_date, custom_indicator_id
+                for_date, custom_indicator_id, predicted_at
             FROM personal_daily_predictions
             WHERE resolved_at IS NULL
               AND user_id = $1
@@ -493,13 +491,11 @@ class SignalGenerator:
             param_num = len(params) + 1
             query += f" AND for_date = ${param_num}"
             params.append(for_date)
-        else:
-            tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).date()
-            param_num = len(params) + 1
-            query += f" AND for_date = ${param_num}"
-            params.append(tomorrow)
+        # No explicit date: DISTINCT ON + predicted_at (below) returns the freshest
+        # stored forecast per symbol/timeframe. for_date now names the modelled
+        # candle, so tomorrow's date no longer identifies the newest row.
         
-        query += " ORDER BY symbol, timeframe"
+        query += " ORDER BY symbol, timeframe, predicted_at DESC"
         
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(query, *params)

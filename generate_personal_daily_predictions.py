@@ -36,6 +36,9 @@ COINS = [
 TIMEFRAMES_DAILY = ["1 day", "4 hours", "1 hour"]  # Daily mode: all supported timeframes
 TIMEFRAMES_HOURLY = ["1 hour"]                     # Hourly mode: only 1 hour
 
+TF_SLUG = {"1 hour": "1hour", "4 hours": "4hours", "1 day": "1day"}
+TF_INTERVAL_HOURS = {"1 hour": 1, "4 hours": 4, "1 day": 24}
+
 PRETTY_NAME = {
     "BTCUSD": "Bitcoin", "ETHUSD": "Ethereum"
     # , ...
@@ -73,6 +76,25 @@ def get_users_with_live_adapter():
     except Exception as e:
         print(f"Error fetching users: {e}")
         return []
+
+
+def next_candle_date(cur, symbol: str, timeframe: str):
+    """Date of the candle a forecast generated now refers to.
+
+    Newest stored candle + one interval, i.e. derived from the data rather than
+    the clock, so a late run cannot relabel the forecast onto another candle.
+    """
+    cur.execute(
+        "SELECT MAX(timestamp) FROM crypto_candles WHERE symbol = %s AND timeframe = %s",
+        (symbol, TF_SLUG[timeframe]),
+    )
+    row = cur.fetchone()
+    last = row[0] if row else None
+    if last is None:
+        return None
+    if last.tzinfo is not None:
+        last = last.astimezone(timezone.utc).replace(tzinfo=None)
+    return (last + timedelta(hours=TF_INTERVAL_HOURS[timeframe])).date()
 
 
 def get_personal_prediction(user_id: int, symbol: str, timeframe: str, for_date, custom_indicator_id: int) -> dict | None:
@@ -200,8 +222,7 @@ def main():
         timeframes = TIMEFRAMES_HOURLY  # Use hourly timeframes
         mode_name = "HOURLY"
 
-    # Target date (always tomorrow)
-    target_for_date = (datetime.now(timezone.utc) + timedelta(days=1)).date()
+    # Target date is derived per symbol/timeframe from the newest stored candle.
 
     users = get_users_with_live_adapter()
     if not users:
@@ -219,7 +240,7 @@ def main():
         print(f"Generating ONLY 1-hour predictions")
     else:
         print(f"Generating 1-day, 4-hour, and 1-hour predictions")
-    print(f"Target date: {target_for_date}")
+    print("Target date: per forecast — the candle it models (newest candle + 1 interval)")
     print(f"Users: {len(users)} | Coins: {len(COINS)} | Timeframes: {', '.join(timeframes)}")
     print(f"Total tasks: {total_tasks}")
     print(f"Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
@@ -250,6 +271,12 @@ def main():
                 for tf in timeframes:  # This now uses the correct timeframe list
                     task_count += 1
                     print(f"  [{task_count:03d}/{total_tasks}] {symbol:<8} {tf:<12}", end="", flush=True)
+
+                    target_for_date = next_candle_date(cur, symbol, tf)
+                    if target_for_date is None:
+                        print(" — skipped (no candles for this pair)")
+                        skip_count += 1
+                        continue
 
                     pred = get_personal_prediction(user_id, symbol, tf, target_for_date, custom_indicator_id)
                     if not pred:
