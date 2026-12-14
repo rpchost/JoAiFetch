@@ -50,7 +50,12 @@ jobs:
         run: python fetch_data.py    
 
        # 1. Generate predictions for TOMORROW
+      #    continue-on-error keeps the signals and resolve steps running when a
+      #    pair is skipped, so one miss does not freeze the whole run. The gate
+      #    step below turns that miss into a red run.
       - name: Generate Global Predictions HOURLY
+        id: generate
+        continue-on-error: true
         run: python generate_daily_predictions.py hourly
       
       - name: Generate Personal Predictions HOURLY
@@ -64,6 +69,15 @@ jobs:
       - name: Resolve Open Signals
         run: python resolve_signals.py
       
+      # A skipped pair keeps its previous row, so the site shows an old date
+      # under a green tick. Turn any skip into a failed run, after the signals
+      # and resolve steps have had their chance to run.
+      - name: Fail if a published prediction was skipped
+        if: always() && steps.generate.outcome == 'failure'
+        run: |
+          echo "::error::generate_daily_predictions.py hourly skipped at least one published pair. The site keeps the old row for it. Read the 'Generate Global Predictions HOURLY' log above for the pair name and reason."
+          exit 1
+
       - name: Commit log update (optional - if you want to track logs in repo)
         if: success()
         run: |
